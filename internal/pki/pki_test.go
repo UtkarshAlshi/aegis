@@ -259,3 +259,43 @@ func TestIssuedKeyAndCertificateProfiles(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRevocationCacheTracksChanges(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "revoked.txt")
+	old := time.Now().Add(-time.Hour)
+	if err := os.WriteFile(path, []byte("abc\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	cache := &revocationCache{path: path}
+	check := func(serial string, want bool) {
+		t.Helper()
+		got, err := cache.revoked(serial)
+		if err != nil || got != want {
+			t.Fatalf("revoked(%s) = %v, %v; want %v", serial, got, err, want)
+		}
+	}
+	check("abc", true)
+	check("def", false)
+	if err := Revoke(path, "def"); err != nil {
+		t.Fatal(err)
+	}
+	check("def", true)
+	// An in-place rewrite with a new modification time is also noticed.
+	if err := os.WriteFile(path, []byte("123\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, old.Add(time.Minute), old.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	check("abc", false)
+	check("123", true)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cache.revoked("123"); err == nil {
+		t.Fatal("missing revocation list failed open")
+	}
+}

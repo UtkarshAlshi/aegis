@@ -78,13 +78,24 @@ func (e *Engine) Load(raw []byte) error {
 	return nil
 }
 
+// ValidPath accepts canonical absolute paths. Policy prefixes must use this form.
 func ValidPath(p string) bool {
 	return strings.HasPrefix(p, "/") && !strings.ContainsAny(p, "\\%\x00\r\n") && path.Clean(p) == p
 }
 
+// ValidRequestPath also admits one trailing slash after a canonical path, because
+// "/docs/" and "/docs" are distinct resources for many applications.
+func ValidRequestPath(p string) bool {
+	if ValidPath(p) {
+		return true
+	}
+	trimmed, ok := strings.CutSuffix(p, "/")
+	return ok && trimmed != "" && trimmed != "/" && ValidPath(trimmed)
+}
+
 func (e *Engine) Allow(path, method string, id session.Identity) bool {
 	p := e.active.Load()
-	if p == nil || !ValidPath(path) || id.Subject == "" {
+	if p == nil || !ValidRequestPath(path) || id.Subject == "" {
 		return false
 	}
 	for _, r := range p.Rules {

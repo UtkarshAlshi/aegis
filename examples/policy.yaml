@@ -1,0 +1,9 @@
+# The first rule matching both path prefix and method decides; unmatched traffic is denied.
+rules:
+  - path_prefix: /protected/admin
+    methods: [GET, HEAD, POST, PUT, PATCH, DELETE]
+    roles: [admin]
+  - path_prefix: /protected
+    methods: [GET, HEAD]
+    groups: [engineering]
+    machines: ["spiffe://aegis/service/robot"]

@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"slices"
 
 	"aegis/internal/oidc"
 	"gopkg.in/yaml.v3"
@@ -25,18 +26,21 @@ type MTLS struct {
 }
 
 type Config struct {
-	Listen         string         `yaml:"listen"`
-	PublicURL      string         `yaml:"public_url"`
-	TLSCert        string         `yaml:"tls_cert"`
-	TLSKey         string         `yaml:"tls_key"`
-	AssertionKey   string         `yaml:"assertion_key"`
-	Upstream       string         `yaml:"upstream"`
-	Audience       string         `yaml:"audience"`
-	Policy         string         `yaml:"policy"`
-	TrustedProxies []netip.Prefix `yaml:"trusted_proxies"`
-	OIDC           *oidc.Config   `yaml:"oidc"`
-	SAML           *SAML          `yaml:"saml"`
-	MTLS           *MTLS          `yaml:"mtls"`
+	Listen       string `yaml:"listen"`
+	PublicURL    string `yaml:"public_url"`
+	TLSCert      string `yaml:"tls_cert"`
+	TLSKey       string `yaml:"tls_key"`
+	AssertionKey string `yaml:"assertion_key"`
+	// AssertionPublishedKeys lists PEM public keys published beside the active
+	// assertion key, so upstreams can trust a key before or after rotation.
+	AssertionPublishedKeys []string       `yaml:"assertion_published_keys"`
+	Upstream               string         `yaml:"upstream"`
+	Audience               string         `yaml:"audience"`
+	Policy                 string         `yaml:"policy"`
+	TrustedProxies         []netip.Prefix `yaml:"trusted_proxies"`
+	OIDC                   *oidc.Config   `yaml:"oidc"`
+	SAML                   *SAML          `yaml:"saml"`
+	MTLS                   *MTLS          `yaml:"mtls"`
 }
 
 func Load(path string) (Config, error) {
@@ -72,6 +76,9 @@ func (cfg Config) Validate() error {
 	if cfg.TLSCert == "" || cfg.TLSKey == "" || cfg.AssertionKey == "" || cfg.Policy == "" || cfg.Audience == "" {
 		return errors.New("TLS, assertion key, policy and audience are required")
 	}
+	if len(cfg.AssertionPublishedKeys) > 8 || slices.Contains(cfg.AssertionPublishedKeys, "") {
+		return errors.New("at most eight non-empty assertion_published_keys are allowed")
+	}
 	if cfg.OIDC != nil && cfg.OIDC.RedirectURI != cfg.PublicURL+"/auth/oidc/callback" {
 		return errors.New("OIDC redirect URI must match public_url")
 	}
@@ -82,7 +89,7 @@ func (cfg Config) Validate() error {
 		return errors.New("SAML metadata and entity ID required")
 	}
 	if cfg.MTLS != nil {
-		if _, port, err := net.SplitHostPort(cfg.MTLS.Listen); err != nil || port == "" || cfg.MTLS.Listen == cfg.Listen || cfg.MTLS.CA == "" || cfg.MTLS.Revocations == "" {
+		if _, port, err := net.SplitHostPort(cfg.MTLS.Listen); err != nil || port == "" || (cfg.MTLS.Listen == cfg.Listen && port != "0") || cfg.MTLS.CA == "" || cfg.MTLS.Revocations == "" {
 			return errors.New("invalid mTLS listener configuration")
 		}
 	}

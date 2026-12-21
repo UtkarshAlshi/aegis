@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -94,6 +95,14 @@ func TestProxyIdentityAndAssertion(t *testing.T) {
 			t.Fatalf("unexpected proxy response: %d %s", w.Code, w.Body)
 		}
 	}
+	w, r := httptest.NewRecorder(), httptest.NewRequest("GET", "/protected/", nil)
+	r.RemoteAddr = "192.0.2.1:1000"
+	r.AddCookie(login.Result().Cookies()[0])
+	Guard(g).ServeHTTP(w, r)
+	if w.Code != 200 {
+		t.Fatalf("trailing-slash route rejected: %d", w.Code)
+	}
+	<-seen
 	raw := <-seen
 	c.Advance(time.Minute)
 	if _, err = verifier.Verify(context.Background(), raw, ""); err == nil {
@@ -118,6 +127,7 @@ func TestIngressRejection(t *testing.T) {
 		{"large header", "/path", func(r *http.Request) { r.Header.Set("X-Test", strings.Repeat("x", HeaderLimit)) }, 400},
 		{"encoded slash", "/path%2Ffoo", func(*http.Request) {}, 400},
 		{"dot path", "/path/../foo", func(*http.Request) {}, 400},
+		{"double slash", "/path//", func(*http.Request) {}, 400},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, w := httptest.NewRequest("GET", tc.path, nil), httptest.NewRecorder()
@@ -127,5 +137,44 @@ func TestIngressRejection(t *testing.T) {
 				t.Fatalf("got %d expected %d", w.Code, tc.want)
 			}
 		})
+	}
+}
+
+func TestPublishedKeysInJWKS(t *testing.T) {
+	c := clock.NewManual(time.Unix(100000, 0))
+	signer := func() *jwtx.Signer {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := jwtx.NewSigner(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	active, next := signer(), signer()
+	u, _ := url.Parse("http://127.0.0.1:1")
+	base := Gateway{Clock: c, Sessions: session.New(c, time.Minute, time.Hour), Policy: &authz.Engine{}, Signer: active, Issuer: "gateway", Audience: "app"}
+	dup := base
+	dup.Published = []jose.JSONWebKey{active.Public}
+	if _, err := New(dup, u); err == nil {
+		t.Fatal("duplicate published key accepted")
+	}
+	base.Published = []jose.JSONWebKey{next.Public}
+	g, err := New(base, u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	g.JWKS(w, httptest.NewRequest("GET", "/.well-known/jwks.json", nil))
+	var set jose.JSONWebKeySet
+	if err = json.Unmarshal(w.Body.Bytes(), &set); err != nil || len(set.Keys) != 2 || set.Keys[0].KeyID != active.Public.KeyID || set.Keys[1].KeyID != next.Public.KeyID {
+		t.Fatalf("unexpected JWKS: %s", w.Body)
+	}
+	for _, k := range set.Keys {
+		if !k.IsPublic() {
+			t.Fatal("JWKS exposed private material")
+		}
 	}
 }

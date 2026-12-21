@@ -29,6 +29,21 @@ type Config struct {
 	ClientSecret string                    `yaml:"client_secret"`
 	RedirectURI  string                    `yaml:"redirect_uri"`
 	Algorithms   []jose.SignatureAlgorithm `yaml:"algorithms"`
+	// Scopes are requested in addition to openid, e.g. groups or profile.
+	Scopes []string `yaml:"scopes"`
+}
+
+// validScope follows the RFC 6749 scope-token grammar.
+func validScope(scope string) bool {
+	if scope == "" || len(scope) > 128 {
+		return false
+	}
+	for _, c := range []byte(scope) {
+		if c < 0x21 || c > 0x7e || c == '"' || c == '\\' {
+			return false
+		}
+	}
+	return true
 }
 
 type Discovery struct {
@@ -72,6 +87,16 @@ func New(ctx context.Context, c clock.Clock, client *http.Client, cfg Config, s 
 	if err != nil || redirect.Path != "/auth/oidc/callback" || redirect.RawQuery != "" || redirect.ForceQuery || redirect.RawPath != "" {
 		return nil, errors.New("invalid OIDC redirect URI")
 	}
+	scopes := []string{"openid"}
+	for _, scope := range cfg.Scopes {
+		if !validScope(scope) || len(cfg.Scopes) > 16 {
+			return nil, errors.New("invalid OIDC scope")
+		}
+		if !slices.Contains(scopes, scope) {
+			scopes = append(scopes, scope)
+		}
+	}
+	cfg.Scopes = scopes
 	client = jwtx.Client(client)
 	d, err := discover(ctx, client, cfg.Issuer)
 	if err != nil {
@@ -154,7 +179,7 @@ func (p *RP) Login(w http.ResponseWriter, r *http.Request) {
 	u, _ := url.Parse(p.discovery.Authorization)
 	q := u.Query()
 	q.Set("response_type", "code")
-	q.Set("scope", "openid")
+	q.Set("scope", strings.Join(p.cfg.Scopes, " "))
 	q.Set("client_id", p.cfg.ClientID)
 	q.Set("redirect_uri", p.cfg.RedirectURI)
 	q.Set("state", state)

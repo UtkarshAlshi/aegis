@@ -147,3 +147,31 @@ func TestOIDCReadinessRejectsUnavailableOrDriftedProvider(t *testing.T) {
 		t.Fatal("readiness accepted expired JWKS during outage")
 	}
 }
+
+func TestOIDCScopes(t *testing.T) {
+	c := clock.NewManual(time.Unix(100000, 0))
+	idp, err := testidp.NewOIDC(c, "client", "https://gateway.example/auth/oidc/callback")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer idp.Server.Close()
+	sessions := session.New(c, time.Minute, time.Hour)
+	cfg := idp.Config()
+	for _, bad := range [][]string{{"has space"}, {""}, {"quote\""}} {
+		cfg.Scopes = bad
+		if _, err := oidc.New(context.Background(), c, idp.Server.Client(), cfg, sessions, nil); err == nil {
+			t.Fatalf("accepted invalid scope %q", bad)
+		}
+	}
+	cfg.Scopes = []string{"groups", "openid", "profile", "groups"}
+	p, err := oidc.New(context.Background(), c, idp.Server.Client(), cfg, sessions, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	p.Login(w, httptest.NewRequest("GET", "https://gateway.example/auth/oidc/login", nil))
+	u, err := url.Parse(w.Header().Get("Location"))
+	if err != nil || u.Query().Get("scope") != "openid groups profile" {
+		t.Fatalf("unexpected scope parameter %q", u.Query().Get("scope"))
+	}
+}

@@ -7,11 +7,44 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 )
 
 const maxRevocations = 1 << 20
 
 var serialHex = regexp.MustCompile(`^[1-9a-f][0-9a-f]{0,39}$`)
+
+// revocationCache re-reads the list only when its file identity, size or
+// modification time changes. Any stat or parse failure fails closed.
+type revocationCache struct {
+	path    string
+	mu      sync.Mutex
+	info    os.FileInfo
+	entries map[string]bool
+}
+
+func (c *revocationCache) revoked(serial string) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	info, err := os.Stat(c.path)
+	if err != nil {
+		c.info, c.entries = nil, nil
+		return false, errors.New("revocation list unavailable")
+	}
+	// A file modified within the last two seconds is re-read on every check,
+	// because coarse timestamps cannot distinguish two quick in-place writes.
+	if c.info == nil || !os.SameFile(c.info, info) || c.info.Size() != info.Size() || !c.info.ModTime().Equal(info.ModTime()) ||
+		time.Since(info.ModTime()) < 2*time.Second {
+		entries, err := readRevocations(c.path)
+		if err != nil {
+			c.info, c.entries = nil, nil
+			return false, err
+		}
+		c.info, c.entries = info, entries
+	}
+	return c.entries[serial], nil
+}
 
 func readRevocations(path string) (map[string]bool, error) {
 	raw, err := ReadFile(path, maxRevocations)

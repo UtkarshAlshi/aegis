@@ -15,6 +15,13 @@ import (
 
 const Cookie = "__Host-aegis"
 
+// MaxSessions bounds the whole store. MaxPerSubject stops one principal from
+// filling it: a new sign-in beyond the cap retires that principal's oldest session.
+const (
+	MaxSessions   = 10000
+	MaxPerSubject = 16
+)
+
 type Identity struct {
 	Subject, Kind, Provider string
 	Groups, Roles           []string
@@ -85,13 +92,31 @@ func (s *Store) Login(w http.ResponseWriter, r *http.Request, id Identity) error
 	defer s.mu.Unlock()
 	now := s.clock.Now()
 	delete(s.sessions, token(r, Cookie))
-	if len(s.sessions) >= 10000 {
+	var oldest string
+	var count int
+	for k, v := range s.sessions {
+		if v.Subject != id.Subject || v.Kind != id.Kind || v.Provider != id.Provider {
+			continue
+		}
+		if s.expired(v, now) {
+			delete(s.sessions, k)
+			continue
+		}
+		count++
+		if oldest == "" || v.created.Before(s.sessions[oldest].created) {
+			oldest = k
+		}
+	}
+	if count >= MaxPerSubject {
+		delete(s.sessions, oldest)
+	}
+	if len(s.sessions) >= MaxSessions {
 		for k, v := range s.sessions {
 			if s.expired(v, now) {
 				delete(s.sessions, k)
 			}
 		}
-		if len(s.sessions) >= 10000 {
+		if len(s.sessions) >= MaxSessions {
 			return errors.New("session capacity reached")
 		}
 	}
