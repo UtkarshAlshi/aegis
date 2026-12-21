@@ -72,3 +72,40 @@ func TestSessionRotationCookieCSRFAndExpiry(t *testing.T) {
 		t.Fatal("idle expiry ignored")
 	}
 }
+
+func TestPerSubjectSessionCap(t *testing.T) {
+	c := clock.NewManual(time.Unix(1000, 0))
+	s := New(c, time.Hour, 8*time.Hour)
+	login := func(subject string) *http.Cookie {
+		t.Helper()
+		w := httptest.NewRecorder()
+		if err := s.Login(w, httptest.NewRequest("GET", "/", nil), Identity{Subject: subject, Kind: "user", Provider: "oidc"}); err != nil {
+			t.Fatal(err)
+		}
+		c.Advance(time.Second)
+		return w.Result().Cookies()[0]
+	}
+	alive := func(cookie *http.Cookie) bool {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.AddCookie(cookie)
+		_, _, err := s.Authenticate(r)
+		return err == nil
+	}
+	first := login("mallory")
+	var latest *http.Cookie
+	for range MaxSessions {
+		latest = login("mallory")
+	}
+	if alive(first) || !alive(latest) {
+		t.Fatal("per-subject cap did not retire the oldest session")
+	}
+	if !alive(login("alice")) {
+		t.Fatal("one subject exhausted the session store")
+	}
+	s.mu.Lock()
+	n := len(s.sessions)
+	s.mu.Unlock()
+	if n != MaxPerSubject+1 {
+		t.Fatalf("unexpected session count %d", n)
+	}
+}

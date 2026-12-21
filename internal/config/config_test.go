@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"aegis/internal/authz"
 )
 
 const validConfig = `listen: 127.0.0.1:8443
@@ -49,5 +51,18 @@ func TestStrictConfiguration(t *testing.T) {
 				t.Fatal("insecure configuration accepted")
 			}
 		})
+	}
+}
+
+func TestExamplesAreValid(t *testing.T) {
+	if _, err := Load(filepath.Join("..", "..", "examples", "aegis.yaml")); err != nil {
+		t.Fatalf("example configuration: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join("..", "..", "examples", "policy.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = (&authz.Engine{}).Load(raw); err != nil {
+		t.Fatalf("example policy: %v", err)
 	}
 }

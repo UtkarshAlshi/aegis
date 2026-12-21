@@ -38,7 +38,9 @@ type Gateway struct {
 	Trusted          []netip.Prefix
 	Audit            *audit.Log
 	Machine          Machine
-	upstream         *httputil.ReverseProxy
+	// Published holds additional verification keys for signing-key rotation.
+	Published []jose.JSONWebKey
+	upstream  *httputil.ReverseProxy
 }
 
 type outbound struct{ assertion, forwardedFor string }
@@ -47,6 +49,13 @@ type outboundKey struct{}
 func New(g Gateway, upstream *url.URL) (*Gateway, error) {
 	if upstream == nil || g.Clock == nil || g.Sessions == nil || g.Policy == nil || g.Signer == nil || g.Issuer == "" || g.Audience == "" {
 		return nil, errors.New("incomplete gateway configuration")
+	}
+	seen := map[string]bool{g.Signer.Public.KeyID: true}
+	for _, k := range g.Published {
+		if k.KeyID == "" || seen[k.KeyID] || !k.IsPublic() || !k.Valid() {
+			return nil, errors.New("invalid or duplicate published assertion key")
+		}
+		seen[k.KeyID] = true
 	}
 	origin, _ := url.Parse(g.Issuer)
 	transport := http.DefaultTransport.(*http.Transport).Clone()
@@ -165,7 +174,7 @@ func Guard(next http.Handler) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if !validHeaders(r) || r.Method == http.MethodConnect || r.Method == http.MethodTrace || r.Header.Get("Upgrade") != "" ||
-			!authz.ValidPath(r.URL.Path) || r.URL.RawPath != "" || r.URL.IsAbs() {
+			!authz.ValidRequestPath(r.URL.Path) || r.URL.RawPath != "" || r.URL.IsAbs() {
 			http.Error(w, "bad request", 400)
 			return
 		}
@@ -252,7 +261,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (g *Gateway) JWKS(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/jwk-set+json")
 	w.Header().Set("Cache-Control", "public, max-age=60, must-revalidate")
-	_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{g.Signer.Public}})
+	keys := append([]jose.JSONWebKey{g.Signer.Public}, g.Published...)
+	_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: keys})
 }
 
 func Server(addr string, h http.Handler) *http.Server {

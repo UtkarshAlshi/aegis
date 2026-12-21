@@ -2,22 +2,78 @@ package pki
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 )
 
 const maxRevocations = 1 << 20
 
 var serialHex = regexp.MustCompile(`^[1-9a-f][0-9a-f]{0,39}$`)
 
+// revocationCache re-parses the list only when its file identity, size or
+// modification time changes. The file is still opened on every check, so a
+// list that disappears or becomes unreadable fails closed, as does a parse error.
+type revocationCache struct {
+	path    string
+	mu      sync.Mutex
+	info    os.FileInfo
+	entries map[string]bool
+}
+
+func (c *revocationCache) revoked(serial string) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entries, err := c.load()
+	if err != nil {
+		c.info, c.entries = nil, nil
+		return false, err
+	}
+	return entries[serial], nil
+}
+
+func (c *revocationCache) load() (map[string]bool, error) {
+	f, err := os.Open(c.path)
+	if err != nil {
+		return nil, errors.New("revocation list unavailable")
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, errors.New("revocation list unavailable")
+	}
+	// A file modified within the last two seconds is re-read on every check,
+	// because coarse timestamps cannot distinguish two quick in-place writes.
+	if c.info != nil && os.SameFile(c.info, info) && c.info.Size() == info.Size() && c.info.ModTime().Equal(info.ModTime()) &&
+		time.Since(info.ModTime()) >= 2*time.Second {
+		return c.entries, nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxRevocations+1))
+	if err != nil || len(raw) > maxRevocations {
+		return nil, errors.New("revocation list unavailable")
+	}
+	entries, err := parseRevocations(raw)
+	if err != nil {
+		return nil, err
+	}
+	c.info, c.entries = info, entries
+	return entries, nil
+}
+
 func readRevocations(path string) (map[string]bool, error) {
 	raw, err := ReadFile(path, maxRevocations)
 	if err != nil {
 		return nil, errors.New("revocation list unavailable")
 	}
+	return parseRevocations(raw)
+}
+
+func parseRevocations(raw []byte) (map[string]bool, error) {
 	result := make(map[string]bool)
 	for _, line := range strings.Split(string(raw), "\n") {
 		value := strings.TrimSpace(line)

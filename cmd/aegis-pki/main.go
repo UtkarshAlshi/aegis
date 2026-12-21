@@ -29,12 +29,17 @@ func create(path string, data []byte) error {
 	return err
 }
 
-func writePair(dir, base string, pair pki.Pair) error {
+func validBase(name string) bool {
+	return name != "" && filepath.Base(name) == name && !strings.ContainsAny(name, "\\/:") && name != "." && name != ".."
+}
+
+// writePair stores the private key first and removes it if the public half cannot be written.
+func writePair(dir, base string, pair pki.Pair, publicExt string) error {
 	key := filepath.Join(dir, base+".key")
 	if err := create(key, pair.Key); err != nil {
 		return err
 	}
-	if err := create(filepath.Join(dir, base+".crt"), pair.Certificate); err != nil {
+	if err := create(filepath.Join(dir, base+publicExt), pair.Certificate); err != nil {
 		_ = os.Remove(key)
 		return err
 	}
@@ -43,7 +48,7 @@ func writePair(dir, base string, pair pki.Pair) error {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: aegis-pki init-ca | issue server|client | revoke")
+		return errors.New("usage: aegis-pki init-ca | issue server|client | revoke | assertion-key")
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
@@ -66,7 +71,7 @@ func run(args []string) error {
 		if err = create(revocations, nil); err != nil {
 			return err
 		}
-		if err = writePair(*dir, "ca", pair); err != nil {
+		if err = writePair(*dir, "ca", pair, ".crt"); err != nil {
 			_ = os.Remove(revocations)
 			return err
 		}
@@ -83,7 +88,7 @@ func run(args []string) error {
 		if *out == "" {
 			*out = kind
 		}
-		if filepath.Base(*out) != *out || strings.ContainsAny(*out, "\\/:") || *out == "." || *out == ".." {
+		if !validBase(*out) {
 			return errors.New("invalid output basename")
 		}
 		caPair, err := pki.LoadPair(filepath.Join(*dir, "ca.crt"), filepath.Join(*dir, "ca.key"))
@@ -99,7 +104,13 @@ func run(args []string) error {
 			if *name != "" {
 				return errors.New("use -sans with server certificates")
 			}
-			pair, err = ca.IssueServer(strings.Split(*sans, ","), *lifetime)
+			var list []string
+			for _, san := range strings.Split(*sans, ",") {
+				if san = strings.TrimSpace(san); san != "" {
+					list = append(list, san)
+				}
+			}
+			pair, err = ca.IssueServer(list, *lifetime)
 		} else {
 			if *sans != "" {
 				return errors.New("use -name with client certificates")
@@ -109,7 +120,7 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		return writePair(*dir, *out, pair)
+		return writePair(*dir, *out, pair, ".crt")
 	case "revoke":
 		certFile := flags.String("cert", "", "path to issued certificate")
 		if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || *certFile == "" {
@@ -132,6 +143,19 @@ func run(args []string) error {
 			return errors.New("certificate was not issued by this CA")
 		}
 		return pki.Revoke(filepath.Join(*dir, "revoked.txt"), pki.SerialHex(cert))
+	case "assertion-key":
+		out := flags.String("out", "assertion", "output basename")
+		if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || !validBase(*out) {
+			return errors.New("usage: assertion-key [-dir DIR] [-out BASENAME]")
+		}
+		key, pub, err := pki.NewAssertionKey()
+		if err != nil {
+			return err
+		}
+		if err = os.MkdirAll(*dir, 0700); err != nil {
+			return err
+		}
+		return writePair(*dir, *out, pki.Pair{Certificate: pub, Key: key}, ".pub")
 	default:
 		return errors.New("unknown PKI command")
 	}

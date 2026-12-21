@@ -15,7 +15,7 @@ import (
 type Clients struct {
 	ca          *x509.Certificate
 	roots       *x509.CertPool
-	revocations string
+	revocations *revocationCache
 	clock       clock.Clock
 }
 
@@ -27,12 +27,13 @@ func NewClients(c clock.Clock, pem []byte, revocations string) (*Clients, error)
 	if !ca.IsCA || ca.CheckSignatureFrom(ca) != nil || c.Now().Before(ca.NotBefore) || !c.Now().Before(ca.NotAfter) {
 		return nil, errors.New("mTLS requires a currently valid internal root CA")
 	}
-	if _, err = readRevocations(revocations); err != nil {
+	cache := &revocationCache{path: revocations}
+	if _, err = cache.revoked(""); err != nil {
 		return nil, err
 	}
 	pool := x509.NewCertPool()
 	pool.AddCert(ca)
-	return &Clients{ca, pool, revocations, c}, nil
+	return &Clients{ca, pool, cache, c}, nil
 }
 
 func (m *Clients) Configure(cfg *tls.Config) {
@@ -75,8 +76,8 @@ func (m *Clients) identity(cs tls.ConnectionState) (session.Identity, error) {
 	if !ok || !serviceName.MatchString(service) {
 		return id, errors.New("invalid service URI")
 	}
-	revoked, err := readRevocations(m.revocations)
-	if err != nil || revoked[SerialHex(leaf)] {
+	revoked, err := m.revocations.revoked(SerialHex(leaf))
+	if err != nil || revoked {
 		return id, errors.New("client revocation check failed")
 	}
 	return session.Identity{Subject: uri, Kind: "machine", Provider: "mtls"}, nil

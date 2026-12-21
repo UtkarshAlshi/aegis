@@ -1,0 +1,26 @@
+# Example gateway configuration. Paths assume files produced by:
+#   go run ./cmd/aegis-pki init-ca -dir ./local-pki
+#   go run ./cmd/aegis-pki issue server -dir ./local-pki -sans localhost,127.0.0.1
+#   go run ./cmd/aegis-pki assertion-key -dir ./local-pki
+listen: 127.0.0.1:8443
+public_url: https://localhost:8443
+tls_cert: local-pki/server.crt
+tls_key: local-pki/server.key
+assertion_key: local-pki/assertion.key
+# Public keys published in the JWKS beside the active key (for rotation).
+assertion_published_keys: []
+upstream: http://127.0.0.1:9000
+audience: app.internal
+policy: examples/policy.yaml
+trusted_proxies: []
+oidc:
+  issuer: https://login.example
+  client_id: aegis
+  redirect_uri: https://localhost:8443/auth/oidc/callback
+  algorithms: [RS256]
+  # Most providers only emit group or role claims for an extra scope.
+  scopes: [groups]
+mtls:
+  listen: 127.0.0.1:8444
+  ca: local-pki/ca.crt
+  revocations: local-pki/revoked.txt

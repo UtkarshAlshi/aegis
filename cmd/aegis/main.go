@@ -7,6 +7,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"log"
 	"log/slog"
@@ -27,6 +28,7 @@ import (
 	"aegis/internal/proxy"
 	"aegis/internal/samlx"
 	"aegis/internal/session"
+	jose "github.com/go-jose/go-jose/v4"
 )
 
 func signerFromFile(path string) (*jwtx.Signer, error) {
@@ -49,7 +51,25 @@ func signerFromFile(path string) (*jwtx.Signer, error) {
 	return jwtx.NewSigner(ec)
 }
 
-func run(ctx context.Context, path string) error {
+func publishedKeys(paths []string) ([]jose.JSONWebKey, error) {
+	keys := make([]jose.JSONWebKey, 0, len(paths))
+	for _, path := range paths {
+		raw, err := pki.ReadFile(path, 64<<10)
+		if err != nil {
+			return nil, fmt.Errorf("published assertion key unavailable: %w", err)
+		}
+		key, err := jwtx.PublicJWKFromPEM(raw)
+		if err != nil {
+			return nil, fmt.Errorf("published assertion key %s: %w", path, err)
+		}
+		keys = append(keys, key)
+	}
+	return keys, nil
+}
+
+// run serves until ctx ends. started, when set, receives the bound listener
+// addresses (browser first, then mTLS) once every listener is accepting.
+func run(ctx context.Context, path string, started func([]net.Addr)) error {
 	cfg, err := config.Load(path)
 	if err != nil {
 		return err
@@ -58,10 +78,14 @@ func run(ctx context.Context, path string) error {
 	a := &audit.Log{Logger: slog.Default()}
 	s := session.New(c, 30*time.Minute, 8*time.Hour)
 	policy := &authz.Engine{}
-	if policy.Reload(cfg.Policy) != nil {
-		return errors.New("invalid initial policy")
+	if err := policy.Reload(cfg.Policy); err != nil {
+		return fmt.Errorf("invalid initial policy: %w", err)
 	}
 	signer, err := signerFromFile(cfg.AssertionKey)
+	if err != nil {
+		return fmt.Errorf("assertion key: %w", err)
+	}
+	published, err := publishedKeys(cfg.AssertionPublishedKeys)
 	if err != nil {
 		return err
 	}
@@ -69,7 +93,7 @@ func run(ctx context.Context, path string) error {
 	if err != nil {
 		return err
 	}
-	g, err := proxy.New(proxy.Gateway{Clock: c, Sessions: s, Policy: policy, Signer: signer, Issuer: cfg.PublicURL, Audience: cfg.Audience, Trusted: cfg.TrustedProxies, Audit: a}, upstream)
+	g, err := proxy.New(proxy.Gateway{Clock: c, Sessions: s, Policy: policy, Signer: signer, Issuer: cfg.PublicURL, Audience: cfg.Audience, Trusted: cfg.TrustedProxies, Audit: a, Published: published}, upstream)
 	if err != nil {
 		return err
 	}
@@ -81,8 +105,8 @@ func run(ctx context.Context, path string) error {
 		if err != nil {
 			return err
 		}
-		if rp.Ready(ctx) != nil {
-			return errors.New("initial OIDC JWKS unavailable")
+		if err := rp.Ready(ctx); err != nil {
+			return fmt.Errorf("initial OIDC JWKS unavailable: %w", err)
 		}
 	}
 	var saml *samlx.SP
@@ -103,7 +127,7 @@ func run(ctx context.Context, path string) error {
 	origin, _ := oidc.SecureURL(cfg.PublicURL)
 	cert, err := pki.NewReloader(c, cfg.TLSCert, cfg.TLSKey, origin.Hostname())
 	if err != nil {
-		return err
+		return fmt.Errorf("TLS certificate: %w", err)
 	}
 	makeServer := func(addr string, h http.Handler) *http.Server {
 		srv := proxy.Server(addr, h)
@@ -137,7 +161,7 @@ func run(ctx context.Context, path string) error {
 		}
 		clients, err := pki.NewClients(c, raw, cfg.MTLS.Revocations)
 		if err != nil {
-			return err
+			return fmt.Errorf("mTLS: %w", err)
 		}
 		machine := *g
 		machine.Machine = clients.Authenticate
@@ -154,19 +178,29 @@ func run(ctx context.Context, path string) error {
 	defer close(done)
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
+	// Polling reports a failed certificate reload once, not every second.
+	var reloadFailing bool
+	reloadCert := func(fromSignal bool) {
+		err := cert.Reload()
+		switch {
+		case err != nil && (fromSignal || !reloadFailing):
+			slog.Warn("certificate reload rejected", "error", err)
+		case err == nil && reloadFailing:
+			slog.Info("certificate reload recovered")
+		}
+		reloadFailing = err != nil
+	}
 	go func() {
 		for {
 			select {
 			case <-done:
 				return
 			case <-ticker.C:
-				_ = cert.Reload()
+				reloadCert(false)
 			case <-signals:
-				if cert.Reload() != nil {
-					slog.Warn("certificate reload rejected")
-				}
-				if policy.Reload(cfg.Policy) != nil {
-					slog.Warn("policy reload rejected")
+				reloadCert(true)
+				if err := policy.Reload(cfg.Policy); err != nil {
+					slog.Warn("policy reload rejected", "error", err)
 				} else {
 					slog.Info("policy reloaded")
 				}
@@ -181,6 +215,13 @@ func run(ctx context.Context, path string) error {
 		}
 		defer l.Close()
 		listeners = append(listeners, l)
+	}
+	if started != nil {
+		addrs := make([]net.Addr, len(listeners))
+		for i, l := range listeners {
+			addrs[i] = l.Addr()
+		}
+		started(addrs)
 	}
 	failed := make(chan error, len(servers))
 	for i, srv := range servers {
@@ -198,7 +239,6 @@ func run(ctx context.Context, path string) error {
 		serveErr = errors.Join(serveErr, srv.Shutdown(shutdown))
 	}
 	return serveErr
-
 }
 
 func main() {
@@ -206,7 +246,7 @@ func main() {
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, *path); err != nil {
+	if err := run(ctx, *path, nil); err != nil {
 		slog.Error("gateway stopped", "error", err)
 		os.Exit(1)
 	}

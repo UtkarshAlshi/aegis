@@ -39,6 +39,8 @@ func TestPolicyMatrixAndBadReload(t *testing.T) {
 		{"/data", "POST", machine, false}, {"/data", "GET", session.Identity{}, false},
 		{"/data", "GET", session.Identity{Kind: "user", Subject: "alice", Groups: user.Groups}, false},
 		{"/data", "GET", session.Identity{Kind: "machine", Subject: "other"}, false},
+		{"/data/", "GET", user, true}, {"/data/sub/", "GET", machine, true},
+		{"/data/private/", "GET", user, false}, {"/data//", "GET", user, false}, {"//", "GET", user, false},
 	} {
 		if e.Allow(tc.path, tc.method, tc.id) != tc.want {
 			t.Errorf("%s %s (%s): want %v", tc.method, tc.path, tc.id.Subject, tc.want)
@@ -49,5 +51,19 @@ func TestPolicyMatrixAndBadReload(t *testing.T) {
 	}
 	if e.Reload(file) == nil || !e.Allow("/data", "GET", user) {
 		t.Fatal("bad reload changed active policy")
+	}
+}
+
+func TestRequestPathForms(t *testing.T) {
+	for p, want := range map[string]bool{
+		"/": true, "/a": true, "/a/": true, "/a/b/": true,
+		"//": false, "/a//": false, "/a/./": false, "/a/../": false, "a/": false, "": false, "/a%2f/": false,
+	} {
+		if ValidRequestPath(p) != want {
+			t.Errorf("ValidRequestPath(%q) != %v", p, want)
+		}
+	}
+	if ValidPath("/a/") {
+		t.Error("policy prefixes must stay canonical")
 	}
 }

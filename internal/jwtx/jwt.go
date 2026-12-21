@@ -7,8 +7,10 @@ import (
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rsa"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"slices"
 	"strings"
@@ -119,16 +121,45 @@ type Signer struct {
 	Public jose.JSONWebKey
 }
 
-func NewSigner(key *ecdsa.PrivateKey) (*Signer, error) {
+// PublicJWK describes a P-256 verification key with its RFC 7638 thumbprint as key ID.
+func PublicJWK(key *ecdsa.PublicKey) (jose.JSONWebKey, error) {
 	if key == nil || key.Curve != elliptic.P256() {
+		return jose.JSONWebKey{}, errors.New("ES256 requires P-256")
+	}
+	pub := jose.JSONWebKey{Key: key, Algorithm: "ES256", Use: "sig"}
+	hash, err := pub.Thumbprint(crypto.SHA256)
+	if err != nil {
+		return jose.JSONWebKey{}, err
+	}
+	pub.KeyID = base64.RawURLEncoding.EncodeToString(hash)
+	return pub, nil
+}
+
+// PublicJWKFromPEM parses one PKIX "PUBLIC KEY" block holding a P-256 key.
+func PublicJWKFromPEM(raw []byte) (jose.JSONWebKey, error) {
+	block, rest := pem.Decode(raw)
+	if block == nil || block.Type != "PUBLIC KEY" || len(strings.TrimSpace(string(rest))) != 0 {
+		return jose.JSONWebKey{}, errors.New("expected one PEM public key")
+	}
+	key, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		return jose.JSONWebKey{}, errors.New("invalid public key")
+	}
+	ec, ok := key.(*ecdsa.PublicKey)
+	if !ok {
+		return jose.JSONWebKey{}, errors.New("expected an ECDSA public key")
+	}
+	return PublicJWK(ec)
+}
+
+func NewSigner(key *ecdsa.PrivateKey) (*Signer, error) {
+	if key == nil {
 		return nil, errors.New("ES256 requires P-256")
 	}
-	pub := jose.JSONWebKey{Key: &key.PublicKey, Algorithm: "ES256", Use: "sig"}
-	hash, err := pub.Thumbprint(crypto.SHA256)
+	pub, err := PublicJWK(&key.PublicKey)
 	if err != nil {
 		return nil, err
 	}
-	pub.KeyID = base64.RawURLEncoding.EncodeToString(hash)
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: key}, (&jose.SignerOptions{}).WithType("JWT").WithHeader("kid", pub.KeyID))
 	if err != nil {
 		return nil, err
