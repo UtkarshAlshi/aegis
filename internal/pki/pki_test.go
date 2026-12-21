@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -297,5 +298,31 @@ func TestRevocationCacheTracksChanges(t *testing.T) {
 	}
 	if _, err := cache.revoked("123"); err == nil {
 		t.Fatal("missing revocation list failed open")
+	}
+}
+
+func TestRevocationCacheFailsClosedWhenUnreadable(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs POSIX permissions enforced for the current user")
+	}
+	path := filepath.Join(t.TempDir(), "revoked.txt")
+	old := time.Now().Add(-time.Hour)
+	if err := os.WriteFile(path, []byte("abc\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	cache := &revocationCache{path: path}
+	if revoked, err := cache.revoked("def"); err != nil || revoked {
+		t.Fatalf("unexpected initial result: %v %v", revoked, err)
+	}
+	// chmod changes neither size, inode nor modification time.
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, 0600) })
+	if _, err := cache.revoked("def"); err == nil {
+		t.Fatal("unreadable revocation list served from cache")
 	}
 }
