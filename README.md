@@ -6,14 +6,13 @@ Aegis is a Go identity gateway that authenticates browser users with OIDC or SAM
 
 Use Go 1.25 or later and Make. Choose a supported, patched Go release. The race suite also needs a working C toolchain. Docker and external identity-provider accounts are unnecessary.
 
-On macOS, install Go with `brew install go` or use the [official installer](https://go.dev/dl/). Open a new terminal after using the installer. Run the following from the checkout containing `go.mod`.
+On macOS, install Go with `brew install go` or use the [official installer](https://go.dev/dl/). Open a new terminal after using the installer. Then clone the repository and run:
 
 ```sh
-go version
+git clone https://github.com/UtkarshAlshi/aegis.git
+cd aegis
 make demo
 ```
-
-If you downloaded the project bundle, extract the ZIP once and clone `aegis.bundle` from the extracted directory. After you enter the cloned checkout, start with `go version` and `make demo`.
 
 1. Import the printed demo CA certificate into a disposable browser profile's trusted authorities. Open **https://localhost:8443/** in that profile.
 2. Choose **Sign in with OIDC**, then **Continue as alice**. Select **Open protected route** and check that the upstream reports `alice` with provider `oidc`.
